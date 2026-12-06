@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+import argparse
+import getpass
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+
+
+CLIENTS = {'claude': 'Claude Code', 'codex': 'Codex', 'pi': 'Pi', 'opencode': 'OpenCode'}
+DEFAULT_BASE = 'http://127.0.0.1:3001/v1'
+KEY_ENV = 'FREELLMAPI_API_KEY'
+KEYRING = ['application', 'freellmapi', 'account', 'default']
+PROVIDER = 'fllm-launch'
+
+
+def load_key():
+    if key := os.environ.get(KEY_ENV):
+        return key
+    if not shutil.which('secret-tool'):
+        raise SystemExit(f'Imposta {KEY_ENV} oppure installa secret-tool (libsecret-tools).')
+    lookup = subprocess.run(['secret-tool', 'lookup', *KEYRING], text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if lookup.returncode == 0 and lookup.stdout.strip():
+        return lookup.stdout.strip()
+    if not sys.stdin.isatty():
+        raise SystemExit(f'Chiave FreeLLMAPI assente. Imposta {KEY_ENV} o avvia fllm-launch in un terminale.')
+    key = getpass.getpass('Chiave unificata FreeLLMAPI: ').strip()
+    if not key:
+        raise SystemExit('La chiave API è vuota.')
+    store = subprocess.run(['secret-tool', 'store', '--label=FreeLLMAPI unified API key', *KEYRING],
+                           input=key, text=True)
+    if store.returncode:
+        raise SystemExit('Impossibile salvare la chiave nel portachiavi.')
+    return key
+
+
+def base_url():
+    base = (os.environ.get('FREELLMAPI_BASE_URL') or DEFAULT_BASE).rstrip('/')
+    url = urlsplit(base)
+    if (url.scheme not in ('http', 'https') or not url.hostname or url.username is not None
+            or url.query or url.fragment):
+        raise SystemExit('FREELLMAPI_BASE_URL deve essere un URL HTTP(S) senza credenziali, query o frammenti.')
+    return base if base.endswith('/v1') else base + '/v1'
+
+
+def start_gateway():
+    print('Avvio FreeLLMAPI locale…', file=sys.stderr, flush=True)
+    try:
+        subprocess.run(['systemctl', '--user', 'start', 'freellmapi.service'], check=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        raise SystemExit('Impossibile avviare FreeLLMAPI. Controlla il servizio nel tray.') from None
+
+
+def read_models(base, key):
+    request = urllib.request.Request(f'{base}/models?available=true')
+    request.add_unredirected_header('Authorization', f'Bearer {key}')
+    for attempt in range(13):
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                catalog = json.load(response)['data']
+            break
+        except HTTPError as error:
+            raise SystemExit(f'Impossibile leggere il catalogo FreeLLMAPI (HTTP {error.code}).') from None
+        except URLError as error:
+            if base != DEFAULT_BASE or not isinstance(error.reason, ConnectionRefusedError) or attempt == 12:
+                raise SystemExit('Gateway FreeLLMAPI non raggiungibile.') from None
+            if attempt == 0:
+                start_gateway()
+            time.sleep(0.5)
+        except (OSError, ValueError, KeyError, TypeError):
+            raise SystemExit('Impossibile leggere il catalogo FreeLLMAPI.') from None
+
+    if not isinstance(catalog, list):
+        raise SystemExit('FreeLLMAPI ha restituito un catalogo non valido.')
+    models = {
+        model['id']: model for model in catalog
+        if model.get('available') is not False
+        and (model['id'] == 'auto' or 'tools' in (model.get('supported_parameters') or []))
+    }
+    if not models:
+        raise SystemExit('Nessun modello con supporto ai tool disponibile su FreeLLMAPI.')
+    return dict(sorted(models.items(), key=lambda item: (item[0] != 'auto', item[0].lower())))
+
+
+def choose(options, prompt, *fzf_args):
+    if not sys.stdin.isatty() or not shutil.which('fzf'):
+        raise SystemExit('Per il menu servono un terminale e fzf. In alternativa indica --model e un harness.')
+    env = os.environ.copy()
+    env.pop('FZF_DEFAULT_OPTS', None)
+    env.pop('FZF_DEFAULT_OPTS_FILE', None)
+    result = subprocess.run(
+        ['fzf', '--layout=reverse', '--border', '--no-sort', '--cycle', f'--prompt={prompt} > ', *fzf_args],
+        input='\n'.join(options.values()) + '\n', text=True, stdout=subprocess.PIPE, env=env,
+    )
+    if result.returncode:
+        raise SystemExit(130 if result.returncode in (1, 130) else result.returncode)
+    return next(value for value, label in options.items() if label == result.stdout.rstrip('\n'))
+
+
+def context_window(model):
+    return model.get('context_length') or model.get('context_window') or 65536
+
+
+def codex_command(model, directory):
+    try:
+        bundled = subprocess.check_output(['codex', 'debug', 'models', '--bundled'], text=True)
+        template = json.loads(bundled)['models'][0]
+    except (subprocess.CalledProcessError, ValueError, KeyError, IndexError, TypeError):
+        raise SystemExit('Impossibile leggere il catalogo integrato di Codex.') from None
+    slug = model['id']
+    window = context_window(model)
+    entry = dict(template, slug=slug, display_name=model.get('name') or slug,
+                 description='FreeLLMAPI model', context_window=window, max_context_window=window,
+                 upgrade=None, input_modalities=['text'], default_reasoning_level=None,
+                 supported_reasoning_levels=[], support_verbosity=False,
+                 default_reasoning_summary='none', additional_speed_tiers=[], service_tiers=[],
+                 tool_mode=None, use_responses_lite=False, apply_patch_tool_type=None,
+                 multi_agent_version=None, experimental_supported_tools=[], supports_search_tool=False)
+    catalog = directory / 'models.json'
+    catalog.write_text(json.dumps({'models': [entry]}), encoding='utf-8')
+    return ['fl-codex', '-c', f'model_catalog_json={json.dumps(str(catalog))}']
+
+
+def pi_command(model, base, directory):
+    slug = model['id']
+    window = context_window(model)
+    provider = {
+        'name': 'FreeLLMAPI', 'api': 'openai-completions', 'baseUrl': base,
+        'apiKey': '$FREELLMAPI_API_KEY', 'headers': {'User-Agent': 'pi-coding-agent'},
+        'models': [{'id': slug, 'name': model.get('name') or slug, 'input': ['text'], 'reasoning': False,
+                    'contextWindow': window, 'maxTokens': min(window, 8192),
+                    'cost': {'input': 0, 'output': 0, 'cacheRead': 0, 'cacheWrite': 0}}],
+    }
+    extension = directory / 'provider.mjs'
+    extension.write_text(f'export default pi => pi.registerProvider({json.dumps(PROVIDER)}, '
+                         f'{json.dumps(provider)});\n', encoding='utf-8')
+    return ['pi', '--extension', str(extension), '--provider', PROVIDER, '--model', slug]
+
+
+def opencode_config(model, base, previous):
+    try:
+        config = json.loads(previous)
+        providers = config.setdefault('provider', {})
+    except (ValueError, AttributeError):
+        raise SystemExit('OPENCODE_CONFIG_CONTENT deve contenere un oggetto JSON.') from None
+    slug = model['id']
+    window = context_window(model)
+    providers[PROVIDER] = {
+        'npm': '@ai-sdk/openai-compatible', 'name': 'FreeLLMAPI',
+        'options': {'baseURL': base, 'apiKey': '{env:FREELLMAPI_API_KEY}'},
+        'models': {slug: {'name': model.get('name') or slug, 'tool_call': True,
+                          'limit': {'context': window, 'output': min(window, 8192)}}},
+    }
+    return json.dumps(config)
+
+
+def launch(client, model, extra_args, base, key):
+    env = os.environ.copy()
+    env.update(FREELLMAPI_API_KEY=key, FREELLMAPI_BASE_URL=base, FREELLMAPI_MODEL=model['id'])
+    slug = model['id']
+    try:
+        if client in ('codex', 'pi'):
+            with TemporaryDirectory(prefix='fllm-launch-') as name:
+                directory = Path(name)
+                args = codex_command(model, directory) if client == 'codex' else pi_command(model, base, directory)
+                status = subprocess.call(args + extra_args, env=env)
+            raise SystemExit(status if status >= 0 else 128 - status)
+
+        if client == 'claude':
+            env.update(
+                ANTHROPIC_BASE_URL=base[:-3], ANTHROPIC_AUTH_TOKEN=key, ANTHROPIC_API_KEY='',
+                ANTHROPIC_MODEL=slug, ANTHROPIC_DEFAULT_OPUS_MODEL=slug, ANTHROPIC_DEFAULT_SONNET_MODEL=slug,
+                ANTHROPIC_DEFAULT_HAIKU_MODEL=slug, CLAUDE_CODE_SUBAGENT_MODEL=slug,
+                CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY='1',
+            )
+            args = ['claude', '--model', slug]
+        else:
+            env['OPENCODE_CONFIG_CONTENT'] = opencode_config(model, base, env.get('OPENCODE_CONFIG_CONTENT', '{}'))
+            args = ['opencode', '--model', f'{PROVIDER}/{slug}']
+        os.execvpe(args[0], args + extra_args, env)
+    except FileNotFoundError as error:
+        raise SystemExit(f'Comando {error.filename} assente dal PATH.') from None
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Scegli un modello FreeLLMAPI e avvia un harness.')
+    parser.add_argument('--model', help='ID FreeLLMAPI per saltare il menu dei modelli.')
+    parser.add_argument('client', nargs='?', choices=CLIENTS, help='Avvia direttamente il client indicato.')
+    parser.add_argument('args', nargs=argparse.REMAINDER, help='Argomenti da passare al client.')
+    options = parser.parse_args()
+    base = base_url()
+    key = load_key()
+    models = read_models(base, key)
+    out = sys.stderr if options.model and options.client else sys.stdout
+    print(f'FreeLLMAPI attivo · modelli disponibili: {len(models)}', file=out, flush=True)
+
+    slug = options.model or choose({slug: slug for slug in models}, 'Scegli modello FreeLLMAPI',
+                                   '--height=65%', '--header=Quote gestite dai provider')
+    if slug not in models:
+        raise SystemExit(f'Modello FreeLLMAPI non disponibile per gli harness: {slug}')
+    client = options.client
+    if not client:
+        print(f'Modello: {slug}', flush=True)
+        client = choose(CLIENTS, 'Scegli harness', '--height=9', '--no-info', '--disabled',
+                        '--header=↑/↓ Seleziona · Invio Avvia · Esc Esci')
+    launch(client, models[slug], options.args, base, key)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        print(file=sys.stderr)
+        sys.exit(130)
