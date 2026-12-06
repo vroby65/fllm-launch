@@ -25,20 +25,20 @@ def load_key():
     if key := os.environ.get(KEY_ENV):
         return key
     if not shutil.which('secret-tool'):
-        raise SystemExit(f'Imposta {KEY_ENV} oppure installa secret-tool (libsecret-tools).')
+        raise SystemExit(f'Set {KEY_ENV} or install secret-tool (libsecret-tools).')
     lookup = subprocess.run(['secret-tool', 'lookup', *KEYRING], text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     if lookup.returncode == 0 and lookup.stdout.strip():
         return lookup.stdout.strip()
     if not sys.stdin.isatty():
-        raise SystemExit(f'Chiave FreeLLMAPI assente. Imposta {KEY_ENV} o avvia fllm-launch in un terminale.')
-    key = getpass.getpass('Chiave unificata FreeLLMAPI: ').strip()
+        raise SystemExit(f'Missing FreeLLMAPI key. Set {KEY_ENV} or run fllm-launch in a terminal.')
+    key = getpass.getpass('FreeLLMAPI unified key: ').strip()
     if not key:
-        raise SystemExit('La chiave API è vuota.')
+        raise SystemExit('The API key is empty.')
     store = subprocess.run(['secret-tool', 'store', '--label=FreeLLMAPI unified API key', *KEYRING],
                            input=key, text=True)
     if store.returncode:
-        raise SystemExit('Impossibile salvare la chiave nel portachiavi.')
+        raise SystemExit('Could not save the API key to the keyring.')
     return key
 
 
@@ -47,16 +47,16 @@ def base_url():
     url = urlsplit(base)
     if (url.scheme not in ('http', 'https') or not url.hostname or url.username is not None
             or url.query or url.fragment):
-        raise SystemExit('FREELLMAPI_BASE_URL deve essere un URL HTTP(S) senza credenziali, query o frammenti.')
+        raise SystemExit('FREELLMAPI_BASE_URL must be an HTTP(S) URL without credentials, a query, or a fragment.')
     return base if base.endswith('/v1') else base + '/v1'
 
 
 def start_gateway():
-    print('Avvio FreeLLMAPI locale…', file=sys.stderr, flush=True)
+    print('Starting the local FreeLLMAPI gateway…', file=sys.stderr, flush=True)
     try:
         subprocess.run(['systemctl', '--user', 'start', 'freellmapi.service'], check=True, timeout=15)
     except (OSError, subprocess.SubprocessError):
-        raise SystemExit('Impossibile avviare FreeLLMAPI. Controlla il servizio nel tray.') from None
+        raise SystemExit('Could not start FreeLLMAPI. Check the service in the tray.') from None
 
 
 def read_models(base, key):
@@ -68,31 +68,31 @@ def read_models(base, key):
                 catalog = json.load(response)['data']
             break
         except HTTPError as error:
-            raise SystemExit(f'Impossibile leggere il catalogo FreeLLMAPI (HTTP {error.code}).') from None
+            raise SystemExit(f'Could not load the FreeLLMAPI catalog (HTTP {error.code}).') from None
         except URLError as error:
             if base != DEFAULT_BASE or not isinstance(error.reason, ConnectionRefusedError) or attempt == 12:
-                raise SystemExit('Gateway FreeLLMAPI non raggiungibile.') from None
+                raise SystemExit('Could not reach the FreeLLMAPI gateway.') from None
             if attempt == 0:
                 start_gateway()
             time.sleep(0.5)
         except (OSError, ValueError, KeyError, TypeError):
-            raise SystemExit('Impossibile leggere il catalogo FreeLLMAPI.') from None
+            raise SystemExit('Could not load the FreeLLMAPI catalog.') from None
 
     if not isinstance(catalog, list):
-        raise SystemExit('FreeLLMAPI ha restituito un catalogo non valido.')
+        raise SystemExit('FreeLLMAPI returned an invalid catalog.')
     models = {
         model['id']: model for model in catalog
         if model.get('available') is not False
         and (model['id'] == 'auto' or 'tools' in (model.get('supported_parameters') or []))
     }
     if not models:
-        raise SystemExit('Nessun modello con supporto ai tool disponibile su FreeLLMAPI.')
+        raise SystemExit('No FreeLLMAPI models with tool support are available.')
     return dict(sorted(models.items(), key=lambda item: (item[0] != 'auto', item[0].lower())))
 
 
 def choose(options, prompt, *fzf_args):
     if not sys.stdin.isatty() or not shutil.which('fzf'):
-        raise SystemExit('Per il menu servono un terminale e fzf. In alternativa indica --model e un harness.')
+        raise SystemExit('The menu requires a terminal and fzf. You can also specify --model and a harness.')
     env = os.environ.copy()
     env.pop('FZF_DEFAULT_OPTS', None)
     env.pop('FZF_DEFAULT_OPTS_FILE', None)
@@ -114,7 +114,7 @@ def codex_command(model, directory):
         bundled = subprocess.check_output(['codex', 'debug', 'models', '--bundled'], text=True)
         template = json.loads(bundled)['models'][0]
     except (subprocess.CalledProcessError, ValueError, KeyError, IndexError, TypeError):
-        raise SystemExit('Impossibile leggere il catalogo integrato di Codex.') from None
+        raise SystemExit('Could not load the bundled Codex model catalog.') from None
     slug = model['id']
     window = context_window(model)
     entry = dict(template, slug=slug, display_name=model.get('name') or slug,
@@ -150,7 +150,7 @@ def opencode_config(model, base, previous):
         config = json.loads(previous)
         providers = config.setdefault('provider', {})
     except (ValueError, AttributeError):
-        raise SystemExit('OPENCODE_CONFIG_CONTENT deve contenere un oggetto JSON.') from None
+        raise SystemExit('OPENCODE_CONFIG_CONTENT must contain a JSON object.') from None
     slug = model['id']
     window = context_window(model)
     providers[PROVIDER] = {
@@ -187,30 +187,30 @@ def launch(client, model, extra_args, base, key):
             args = ['opencode', '--model', f'{PROVIDER}/{slug}']
         os.execvpe(args[0], args + extra_args, env)
     except FileNotFoundError as error:
-        raise SystemExit(f'Comando {error.filename} assente dal PATH.') from None
+        raise SystemExit(f'Command {error.filename} was not found on PATH.') from None
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Scegli un modello FreeLLMAPI e avvia un harness.')
-    parser.add_argument('--model', help='ID FreeLLMAPI per saltare il menu dei modelli.')
-    parser.add_argument('client', nargs='?', choices=CLIENTS, help='Avvia direttamente il client indicato.')
-    parser.add_argument('args', nargs=argparse.REMAINDER, help='Argomenti da passare al client.')
+    parser = argparse.ArgumentParser(description='Choose a FreeLLMAPI model and launch a coding harness.')
+    parser.add_argument('--model', help='FreeLLMAPI model ID. Skips the model menu.')
+    parser.add_argument('client', nargs='?', choices=CLIENTS, help='Launch the specified client directly.')
+    parser.add_argument('args', nargs=argparse.REMAINDER, help='Arguments to pass to the client.')
     options = parser.parse_args()
     base = base_url()
     key = load_key()
     models = read_models(base, key)
     out = sys.stderr if options.model and options.client else sys.stdout
-    print(f'FreeLLMAPI attivo · modelli disponibili: {len(models)}', file=out, flush=True)
+    print(f'FreeLLMAPI ready · available models: {len(models)}', file=out, flush=True)
 
-    slug = options.model or choose({slug: slug for slug in models}, 'Scegli modello FreeLLMAPI',
-                                   '--height=65%', '--header=Quote gestite dai provider')
+    slug = options.model or choose({slug: slug for slug in models}, 'Choose a FreeLLMAPI model',
+                                   '--height=65%', '--header=Provider quotas apply')
     if slug not in models:
-        raise SystemExit(f'Modello FreeLLMAPI non disponibile per gli harness: {slug}')
+        raise SystemExit(f'FreeLLMAPI model unavailable for coding harnesses: {slug}')
     client = options.client
     if not client:
-        print(f'Modello: {slug}', flush=True)
-        client = choose(CLIENTS, 'Scegli harness', '--height=9', '--no-info', '--disabled',
-                        '--header=↑/↓ Seleziona · Invio Avvia · Esc Esci')
+        print(f'Model: {slug}', flush=True)
+        client = choose(CLIENTS, 'Choose a harness', '--height=9', '--no-info', '--disabled',
+                        '--header=↑/↓ Select · Enter Launch · Esc Exit')
     launch(client, models[slug], options.args, base, key)
 
 

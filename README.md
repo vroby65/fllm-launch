@@ -1,39 +1,39 @@
 # fllm-launch
 
-Launcher da terminale per usare FreeLLMAPI con Claude Code, Codex, Pi o OpenCode.
+A terminal launcher for using FreeLLMAPI with Claude Code, Codex, Pi, or OpenCode.
 
 ```bash
 fllm-launch
 ```
 
-Avvialo dalla directory su cui vuoi lavorare. Il launcher mostra lo stato del gateway e il numero di modelli disponibili per gli harness. Scegli `auto` per delegare l’instradamento a FreeLLMAPI, oppure seleziona uno dei modelli testuali con supporto ai tool. Poi scegli l’harness. Esc annulla la selezione.
+Run it from the directory you want to work in. The launcher shows the gateway status and the number of models available for coding harnesses. Select `auto` to let FreeLLMAPI route your requests, or choose a text model with tool support. Then select a harness. Press Esc to cancel.
 
-Le quote appartengono ai singoli provider. Puoi consultarle nella dashboard FreeLLMAPI. [Documentazione delle quote FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi/blob/main/docs/en/api/01-rest-api.md)
+Each provider has its own quotas. You can view them in the FreeLLMAPI dashboard. [FreeLLMAPI quota documentation](https://github.com/tashfeenahmed/freellmapi/blob/main/docs/en/api/01-rest-api.md)
 
-## Installazione
+## Installation
 
-Servono Python 3, `fzf` per i menu, un gateway FreeLLMAPI e almeno un client nel `PATH`. Per Codex serve anche [fl-codex](https://github.com/vroby65/fl-codex). Per usare il portachiavi serve `secret-tool` (pacchetto `libsecret-tools` su Debian, Ubuntu e Mint).
+You need Python 3, `fzf` for the menus, a FreeLLMAPI gateway, and at least one client on your `PATH`. Codex also requires [fl-codex](https://github.com/vroby65/fl-codex). For desktop keyring support, install `secret-tool` (the `libsecret-tools` package on Debian, Ubuntu, and Mint).
 
 ```bash
-git clone --branch it https://github.com/vroby65/fllm-launch.git
+git clone https://github.com/vroby65/fllm-launch.git
 cd fllm-launch
 mkdir -p "$HOME/.local/bin"
 ln -s "$PWD/fllm-launch" "$HOME/.local/bin/fllm-launch"
 ```
 
-Se `~/.local/bin` è fuori dal `PATH`, puoi eseguire `./fllm-launch` dalla directory del repository.
+If `~/.local/bin` is outside your `PATH`, run `./fllm-launch` from the repository directory.
 
-L’endpoint predefinito è `http://127.0.0.1:3001/v1`. Se è spento, il launcher prova ad avviare l’unità utente `freellmapi.service` usata dal tray. Per un altro gateway imposta `FREELLMAPI_BASE_URL`.
+The default endpoint is `http://127.0.0.1:3001/v1`. If it refuses the connection, the launcher tries to start the `freellmapi.service` user unit used by the tray. Set `FREELLMAPI_BASE_URL` to use a different gateway.
 
-La chiave unificata viene letta da `FREELLMAPI_API_KEY` o dalla voce del portachiavi `application=freellmapi`, `account=default` condivisa con `fl-codex`. Se manca, il launcher la chiede senza mostrarla e la salva nel portachiavi.
+The launcher checks `FREELLMAPI_API_KEY` first, then the desktop keyring entry `application=freellmapi`, `account=default` shared with `fl-codex`. If no key is available, the launcher prompts for it without echoing it and saves it to the keyring.
 
-## Avvio diretto
+## Direct launch
 
-Indica il modello e l’harness per saltare il menu. Gli argomenti dopo `--` vanno al client.
+Specify a model and harness to skip the menus. The launcher passes arguments after `--` to the client.
 
 ```bash
 fllm-launch --model auto pi
-fllm-launch --model auto opencode -- run 'Rispondi con OK'
+fllm-launch --model auto opencode -- run 'Reply with OK'
 ```
 
-[Versione inglese](https://github.com/vroby65/fllm-launch/tree/main)
+[Italian version](https://github.com/vroby65/fllm-launch/tree/it)
