@@ -40,8 +40,9 @@ class LauncherTest(unittest.TestCase):
 
     def test_autostart_retries_default_gateway_only(self):
         refused = URLError(ConnectionRefusedError(errno.ECONNREFUSED, 'refused'))
+        starting = ConnectionResetError(errno.ECONNRESET, 'starting')
         data = io.BytesIO(b'{"data":[{"id":"auto"}]}')
-        with patch('urllib.request.urlopen', side_effect=[refused, data]), \
+        with patch('urllib.request.urlopen', side_effect=[refused, starting, data]), \
              patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as run, patch('time.sleep'):
             self.assertEqual(list(launcher['read_models'](BASE, KEY)), ['auto'])
         self.assertEqual(run.call_args.args[0], ['systemctl', '--user', 'start', 'freellmapi.service'])

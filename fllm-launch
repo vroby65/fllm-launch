@@ -62,17 +62,20 @@ def start_gateway():
 def read_models(base, key):
     request = urllib.request.Request(f'{base}/models?available=true')
     request.add_unredirected_header('Authorization', f'Bearer {key}')
-    for attempt in range(13):
+    startup_waits = 20
+    for attempt in range(startup_waits + 1):
         try:
             with urllib.request.urlopen(request, timeout=5) as response:
                 catalog = json.load(response)['data']
             break
         except HTTPError as error:
             raise SystemExit(f'Could not load the FreeLLMAPI catalog (HTTP {error.code}).') from None
-        except URLError as error:
-            if base != DEFAULT_BASE or not isinstance(error.reason, ConnectionRefusedError) or attempt == 12:
+        except (URLError, ConnectionError) as error:
+            reason = error.reason if isinstance(error, URLError) else error
+            starting = isinstance(reason, (ConnectionRefusedError, ConnectionResetError))
+            if base != DEFAULT_BASE or not starting or attempt == startup_waits:
                 raise SystemExit('Could not reach the FreeLLMAPI gateway.') from None
-            if attempt == 0:
+            if attempt == 0 and isinstance(reason, ConnectionRefusedError):
                 start_gateway()
             time.sleep(0.5)
         except (OSError, ValueError, KeyError, TypeError):
